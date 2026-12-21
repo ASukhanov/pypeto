@@ -8,8 +8,12 @@ For example: pvaccess.get(('simScope1','NoiseAmplitude')) returns:
 To set NoiseAmplitude to 1.:
 pvaccess.set(('simScope1','NoiseAmplitude',1.))
 """
-__version__ = 'v0.2.0 2026-02-25'# Detect if it is writable from the value record 'features'
-
+__version__ = 'v0.3.0 2026-12-21'# opLimits replaces opLow, opHigh
+# pylint: disable=invalid-name
+# pylint: disable=multiple-statements
+# pylint: disable=missing-function-docstring
+# pylint: disable=bare-except
+# pylint: disable=broad-exception-caught
 import time
 #from time import perf_counter as timer
 from functools import partial
@@ -53,7 +57,7 @@ def info(devPar:tuple):
         r[devPar]['desc'] = desc
         features = desc.rsplit('Features: ',1)[1]
         r[devPar]['features'] = features
-        print(f'Features {features} added to {devPar}')
+        #print(f'Features {features} added to {devPar}')
     except: pass
     if r[devPar]['features'] == '':
         #check is value has record 'features'
@@ -62,15 +66,15 @@ def info(devPar:tuple):
                 r[devPar]['features'] = 'RWE'
                 #print(f'pv {pvName} is writable')
         except:    pass
-    
+
     try:    # handle units
         r[devPar]['units'] = v.display.units
     except: pass
 
     try:    # handle limits
         if not (v.display.limitLow == v.display.limitHigh == 0.0):
-            r[devPar]['opLow'] = v.display.limitLow
-            r[devPar]['opHigh'] = v.display.limitHigh
+            r[devPar]['opLimits'] = [v.display.limitLow, v.display.limitHigh]
+            #print(f'opLimits {r[devPar]["opLimits"]} added to {devPar}')
     except: pass
 
     try:    # handle legalValuse
@@ -112,32 +116,32 @@ def set(devParValue:tuple):
     """Sets the PV value. The devParValue is (deviceName, ParameterName, value)
     """
     dev, par, value = devParValue
-    info = _cachedInfo((dev,par))
-    #print(f'>set({dev,par,type(value),value, info})')
+    _info = _cachedInfo((dev,par))
+    #print(f'>set({dev,par,type(value),value, _info})')
     try:
-        if value < info['opLow']:
+        if value < _info['opLimits'][0]:
             printw(f'Value {value} is lower than opLow of {dev,par}')
             return False
     except: pass
     try:
-        if value > info['opHigh']:
+        if value > _info['opLimits'][1]:
             printw(f'Value {value} is higher than opHigh of {dev,par}')
             return False
     except: pass
     try:
-        if value not in info['legalValues']:
+        if value not in _info['legalValues']:
             printw(f'Value {value} is not in legalValues of {dev,par}')
             return False
-        value = info['legalValues'][value]
+        value = _info['legalValues'][value]
     except: pass
     pvName = _pvname((dev,par))
     try:
         _Ctx.put(pvName, value)
     except Exception as e:
         printw(f'Set {dev, par, value}: {e}')
-        return False 
+        return False
     return True
-    
+
 def _callback(callback, devPar, value):
     vr = value.raw
     #print(f'>_callback: {devPar}, {vr}')#{pvData})')
@@ -166,4 +170,3 @@ def unsubscribe():
         #print(f'>pvaccess close subs: {subs}')
         subs.close()
     _Subscriptions = []
-    
