@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "pypeto"
-version = "1.3.3"
+version = "1.4.0"
 authors = [
   { name="Andrey Sukhanov", email="cyxandr@gmail.com" },
 ]
@@ -20,6 +20,8 @@ dependencies = [
     "qtpy",
     "p4p",
     "liteaccess",
+    "pyqt5>=5.15.11",
+    "pyqtgraph>=0.13.3",
 ]
 [project.urls]
 "Homepage" = "https://github.com/ASukhanov/pypeto"
