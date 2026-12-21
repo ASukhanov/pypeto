@@ -1,7 +1,14 @@
 #!/usr/bin/env python3
 """Table view of process variables from EPICS and liteServer infrastructures"""
+__version__= 'v1.4.0 2026-12-21'# major refactoring
 # pylint: disable=invalid-name
-__version__= 'v1.3.3 2026-06-26'# Fixed: setting of array LDOs, fixed: lineEdit does not set value if it is a list
+# pylint: disable=line-too-long
+# pylint: disable=too-many-instance-attributes
+# pylint: disable=multiple-statements
+# pylint: disable=missing-function-docstring
+# pylint: disable=broad-exception-caught
+# pylint: disable=bare-except
+
 #TODO: If tabs are with different namespaces, then only one gets updated 
 #TODO: embedding works on Raspberry and Lubuntu but not on RedHat
 #TODO: If connection is restored, subscribtion times out
@@ -17,6 +24,8 @@ import traceback
 from functools import partial
 from os import system as os_system, environ as os_environ
 
+from dataclasses import dataclass
+
 from qtpy import QtWidgets as QW, QtGui, QtCore
 from qtpy.QtWidgets import QApplication, QFileDialog
 from pyqtgraph import SpinBox, numpy as np
@@ -29,32 +38,42 @@ except KeyError:
     Browser = 'firefox'
     print(f'WARNING: Environment variable BROWSER not set, using default: {Browser}')
 
-#``````````````````Globals````````````````````````````````````````````````````
+#``````````````````Module-level objects```````````````````````````````````````
 AppName = 'pypet'
 
 Process_data_Lock = threading.Lock()# it has no effect
-pargs = None
+pargs = None # set in main.py
 EventExit = threading.Event()
 DataDeliveryModes = {'Asynchronous':0., 'Stopped':0., 'Polling 1 s':1.,
     'Polling 0.1 s':0.1, 'Polling 0.01 s':0.01, 'Polling 0.001 s':0.001,
     'Polling 10 s':10., 'Polling 1 min':60.}
 StyleSheet_darkBackground = 'background-color: rgb(120, 120, 0); color: white'
 StyleSheet_lightBackground = 'background-color: white; color: black'
-Win = None
-ColorOfDataField = 'White', #[240,240,240]
+#Win = None
+ColorOfDataField = 'White' #[240,240,240]
+programStartTime = time.time()
+
+@dataclass(slots=True)
+class C_():
+    """Class for storing global variables"""
+    Win = None
+
+    # associated windows and processes, they need to be terminated on CloseEvent
+    embeddedProcess = None#: subprocess.Popen = None
+    popupWindow = None#: QW.QWidget = None
 #,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,
 #````````````````````````````Helper functions`````````````````````````````````
-programStartTime = time.time()
+
 def _timeInProgram():
     return round(time.time() - programStartTime,6)
 def printw(msg):
     """Print warning message"""
     print(f'WRN.PP@{_timeInProgram()}: '+msg)
-    if Win: Win.update_statusBar('WRN:'+msg)
+    if C_.Win: C_.Win.update_statusBar('WRN:'+msg)
 def printe(msg):
     """Print error message"""
     print(f'ERR.PP@{_timeInProgram()}: '+msg)
-    if Win: Win.update_statusBar('ERR:'+msg)
+    if C_.Win: C_.Win.update_statusBar('ERR:'+msg)
 def printi(msg):
     """Print info message"""
     print(f'INF.PP@{_timeInProgram()}: '+msg)
@@ -95,7 +114,7 @@ def v2t(values, l=60, fmt=None):
             r.append(fmt%i if isinstance(i,float) else str(i))
         v = ', '.join(r)
     lv = len(v)
-    return v if lv < l else v[:l]+'...' 
+    return v if lv < l else v[:l]+'...'
 
 def t2v(txt, dtype):
     """convert text to array of numbers"""
@@ -121,7 +140,7 @@ def t2v(txt, dtype):
         v = [numbers[dtype](i) for i in txt.split(',')]
     except Exception as e:
         msg = f't2v: Cannot convert {txt} to values, {e}'
-        raise ValueError(msg)
+        raise ValueError(msg) from e
     return v
 
 def select_files_interactively(directory, title='Select a *_pp.py file'):
@@ -151,7 +170,7 @@ def pvplot(devPars, plotType=None, dialog=None):
     subprocCmd = ['python3', '-m', 'pvplot', delimiter.join(devPars)]
     printi(f'Executing: `{" ".join(subprocCmd)}`')
     # the following does not work as hoovering in menu area clears the statusBar
-    #Win.update_statusBar(msg)
+    #C_.Win.update_statusBar(msg)
     subprocess.Popen(subprocCmd, stdout=subprocess.PIPE)
     if dialog:  dialog.accept()
 
@@ -192,8 +211,7 @@ def mkColor(color):
     """Make color string for stylesheet"""
     if color is None:
         color = ColorOfDataField
-    return 'rgb(%i,%i,%i)'%tuple(color)\
-          if isinstance(color,list) else str(color)
+    return 'rgb(%i,%i,%i)'%tuple(color) if isinstance(color,list) else str(color)
 
 def check_path(path):
     """Check if path exists, create it if not"""
@@ -206,6 +224,21 @@ def check_path(path):
         printe('in check_path '+path+' error: '+str(e))
 
 #``````````````````Custom widgets`````````````````````````````````````````````
+class PopupWindow(QW.QWidget):
+    """Popup window for displaying text"""
+    def __init__(self, title, text):
+        if C_.popupWindow is not None:
+            C_.popupWindow.close()
+        super().__init__()
+        self.resize(400, 300)
+        self.setWindowTitle(title)
+        _widget = QW.QPlainTextEdit(text)
+        _widget.setReadOnly(True)
+        layout = QW.QVBoxLayout()
+        layout.addWidget(_widget)
+        self.setLayout(layout)
+        self.show()
+
 #class QDoubleSpinBoxDAO(QW.QDoubleSpinBox):
 class QDoubleSpinBoxDAO(SpinBox):
     """Spinbox associated with the Data Access Object.
@@ -244,11 +277,11 @@ class QDoubleSpinBoxDAO(SpinBox):
             #'color:darkblue;'
             #'font-weight: bold;'
             ))
-                    
+
     def contextMenuEvent(self, _event):
         # we don't need its contextMenu (activated on right click)
         printv(f'RightClick at spinbox {self.dao.name}')
-        Win.rightClick(self.dao)
+        C_.Win.rightClick(self.dao)
 
     def do_action(self):
         """Set value to DAO if it has changed"""
@@ -272,7 +305,7 @@ class QDoubleSpinBoxDAO(SpinBox):
                 self.lastValue = self.lastValue[0]
             self.setValue(self.lastValue)
         else:
-            self.lastValue = widgetValue        
+            self.lastValue = widgetValue
 
     def wheelEvent(self, event):
         event.ignore()
@@ -309,7 +342,7 @@ class QComboBoxDAO(QW.QComboBox):
 
     def contextMenuEvent(self, _event):
         #print(f'RightClick at comboBox {self.dao.name}')
-        Win.rightClick(self.dao)
+        C_.Win.rightClick(self.dao)
 
     def wheelEvent(self, event):
         event.ignore()
@@ -336,24 +369,25 @@ class QLineEditDAO(QW.QLineEdit):
         printv(f'lineedit changed to {txt}, expect {dtype}')
         try:
             v = t2v(txt,dtype)
-            r = self.dao.set(v)
-        except Exception as e:
+            _r = self.dao.set(v)
+        except:
             msg = f'Cannot set {self.dao.name} to {dtype} of {txt}'
-            Win.update_statusBar(msg)
-            r = False
-        #if r: return value back
+            C_.Win.update_statusBar(msg)
+            _r = False
+        #if _r: return value back
 
     def contextMenuEvent(self,event):
         if self.hasSelectedText():
             QW.QLineEdit.contextMenuEvent(self,event)
         else:
             #print(f'RightClick at lineEdit {self.dao.name}')
-            Win.rightClick(self.dao)
+            C_.Win.rightClick(self.dao)
 
 class QPushButtonDAO(QW.QPushButton):
     """PushButton associated with the Data Access Object""" 
     def __init__(self, dao, text=None):
         super().__init__()
+        #print(f'QPushButtonDAO {dao.name}, text:{text}')
         self.dao = dao
         if not text:
             #text = self.dao.parName
@@ -381,8 +415,7 @@ class QPushButtonDAO(QW.QPushButton):
         self.clicked.connect(self.buttonClicked)
 
     def buttonClicked(self):
-        printv(f'Clicked {self.dao.name}')
-        self.dao.set(1)
+        self.dao.set(self.text())
 
     def contextMenuEvent(self,event):
         try:
@@ -393,7 +426,7 @@ class QPushButtonDAO(QW.QPushButton):
             QW.QLineEdit.contextMenuEvent(self,event)
         else:
             #printv(f'RightClick at lineEdit {self.dao.name}')
-            Win.rightClick(self.dao)
+            C_.Win.rightClick(self.dao)
 
 class QPushButtonCmd(QW.QPushButton):
     """Pushbutton for launching external applications"""
@@ -405,7 +438,7 @@ class QPushButtonCmd(QW.QPushButton):
     def handleClicked(self):
         printv(f'clicked {self.cmd}')
         msg = f'launching {self.cmd}'
-        Win.update_statusBar(msg)
+        C_.Win.update_statusBar(msg)
         subprocess.Popen(self.cmd, stdout=subprocess.PIPE, shell=True)
 
 class MyTableWidget(QW.QTableWidget):
@@ -441,10 +474,9 @@ class MyTableWidget(QW.QTableWidget):
                 #print( f'rclick{row,col}')
                 if issubclass(type(dao),DataAccess):
                     #printv(f'RightClick at DAO {dao.name}')
-                    Win.rightClick(dao)
+                    C_.Win.rightClick(dao)
             except Exception as e:
                 printw(f'Exception in mousePressEvent: {e}')
-                pass
         else:
             super().mousePressEvent(*args)
 
@@ -471,14 +503,12 @@ class QSliderDAO(QW.QSlider):
         self.setMaximum(self.maximum)
         self.setTickPosition(QW.QSlider.TicksBelow)
         self.setTickInterval(10)
-        printv(f'slider {orientation} attr:{self.dao.attr}')
         self.lastValue = self.dao.attr['value']
         if opLimits is None:
             opLimits = self.dao.attr.get('opLimits')
             if opLimits is None:
                 opLimits = (0, self.maximum)
                 printw(f'no oplimits for {self.dao.name}, assumed {opLimits}')
-                pass
         self.opLimits = opLimits
         #self.setRange(*opLimits)
         #printi(f'opLimits for {dao.name} set to {opLimits}')
@@ -496,9 +526,6 @@ class QSliderDAO(QW.QSlider):
         return v
 
     def handle_value_changed(self):
-        #if not Window.InitializationFinished:
-        #    print(f'init not finished')
-        #    return
         handlePosition = self.value()
         printv(f'handle_value_change to {handlePosition} from {self.lastValue}')
         if self.lastValue == handlePosition:
@@ -528,7 +555,6 @@ class Window(QW.QMainWindow):
 
     def __init__(self):
         QW.QWidget.__init__(self)
-        self.embeddedProcess = None
         menubar = self.menuBar()
 
         if pargs.restore:
@@ -578,13 +604,12 @@ class Window(QW.QMainWindow):
         #Window.tabWidget.addTab(self.tableWidget, self.tableWidget.daTable.pypage.title)
         #tab2 = QW.QLabel('Test Widget 2')
         #Window.tabWidget.addTab(tab2, 'Tab2')
-        for i,tableWidget in enumerate(Window.tableWidgets):
+        for _i,tableWidget in enumerate(Window.tableWidgets):
             title = tableWidget.daTable.pypage.title
             #print(f'Adding tab{i}: {title}')
             Window.tabWidget.addTab(tableWidget, tableWidget.daTable.pypage.title)
 
-        exitItem = QW.QAction("E&xit", self\
-        , triggered = self.closeEvent)
+        exitItem = QW.QAction("E&xit", self, triggered = self.closeEvent)
         fileMenu.addAction(exitItem)
 
         viewMenu = menubar.addMenu('&View')
@@ -631,7 +656,6 @@ class Window(QW.QMainWindow):
             helpMenu.addAction(pageHelpMenu)
         except Exception as e:
             printw(f'in pageHelp menu: {e}')
-            pass
 
         self.update_statusBar(f'{AppName} version {__version__}')
         self.lostConnections = set()
@@ -643,7 +667,7 @@ class Window(QW.QMainWindow):
         else:
             title += ','.join(pargs.files).replace('_pp','')
         self.setWindowTitle(title)
-        #Win.resize(350, 300)
+        #C_.Win.resize(350, 300)
         self.screenGeometry = QW.QDesktopWidget().screenGeometry().getRect()
         self.show()
         if pargs.geometry:
@@ -728,74 +752,74 @@ class Window(QW.QMainWindow):
         except AttributeError:# No page or color in the config module
             defaultColor = 'white'
         for row in range(rows):
-          self.tableWidget.setRowHeight(row,20)# This setting has no effect, even for height=1
-          #try:  
-          #  if daTable.pos2obj[(row,0)][0] is None:
-          #          continue
-          #except:   continue
-          for col in range(columns):
-            try: obj,cellAttribute = daTable.pos2obj[(row,col)]
-            except Exception as e:
-                printv(f'Not an object @{row,col}: {e}')
-                continue
-            if col == 0:
-                #print(f'col0: row{row} {cellAttribute}' )
-                height = cellAttribute.get('height')
-                if height is not None:
-                    self.tableWidget.setRowHeight(row,height)
+            self.tableWidget.setRowHeight(row,20)# This setting has no effect, even for height=1
+            #try:
+            #  if daTable.pos2obj[(row,0)][0] is None:
+            #          continue
+            #except:   continue
+            for col in range(columns):
+                try: obj,cellAttribute = daTable.pos2obj[(row,col)]
+                except Exception as e:
+                    printv(f'Not an object @{row,col}: {e}')
+                    continue
+                if col == 0:
+                    #print(f'col0: row{row} {cellAttribute}' )
+                    height = cellAttribute.get('height')
+                    if height is not None:
+                        self.tableWidget.setRowHeight(row,height)
 
-            for attribute,value in cellAttribute.items():
-                #if pargs.verbose: #printv(croppedText(f'handle cellAttributes{row,col}:{attribute,value}'))
-                if attribute == 'span':
-                    try: spanCol,spanRow = value
-                    except: spanRow,spanCol = 1,value
-                    #print(f'merging {value} cells starting at {row,col}')
-                    self.tableWidget.setSpan(row,col,spanRow,spanCol)
+                for attribute,value in cellAttribute.items():
+                    #if pargs.verbose: #printv(croppedText(f'handle cellAttributes{row,col}:{attribute,value}'))
+                    if attribute == 'span':
+                        try: spanCol,spanRow = value
+                        except: spanRow,spanCol = 1,value
+                        #print(f'merging {value} cells starting at {row,col}')
+                        self.tableWidget.setSpan(row,col,spanRow,spanCol)
 
-            if obj is None:
-                continue
-            fgc = 'darkBlue'
-            if isinstance(obj,str):
-                item = QW.QTableWidgetItem(str(obj))
-                #print(f'set cell{row,col} to {obj}')
-                flags = item.flags() & ~QtCore.Qt.ItemIsEditable
-                item.setFlags(flags)
-                item.setBackground(configColor(defaultColor))
-                self.set_tableItem(row,col, item,cellAttribute,fgColor=fgc)
-                continue
-            elif isinstance(obj,list):
-                print (f'####rowCol{row,col} is list: {obj}')
-                self.set_tableItem(row,col,obj, cellAttribute, fgColor=fgc)
-                continue
-            if not issubclass(type(obj), DataAccess):
-                msg = f'Unknown object@{row,col}: {type(obj)}'
-                raise NameError(msg)
-                
-            #``````the object is DataAccess```````````````````````````````````
-            dataAccess = obj
-            vslice = dataAccess.vslice
-            #printv(f'DA object @{row,col}:{dataAccess.name}, vslice:{vslice}')
-            gt = dataAccess.get_guiType(cellAttribute.get('attr'))
-            if gt:
-                if not 'widget' in cellAttribute:
-                    cellAttribute['widget'] = gt
+                if obj is None:
+                    continue
+                fgc = 'darkBlue'
+                if isinstance(obj,str):
+                    item = QW.QTableWidgetItem(str(obj))
+                    #print(f'set cell{row,col} to {obj}')
+                    flags = item.flags() & ~QtCore.Qt.ItemIsEditable
+                    item.setFlags(flags)
+                    item.setBackground(configColor(defaultColor))
+                    self.set_tableItem(row,col, item,cellAttribute,fgColor=fgc)
+                    continue
+                elif isinstance(obj,list):
+                    print (f'####rowCol{row,col} is list: {obj}')
+                    self.set_tableItem(row,col,obj, cellAttribute, fgColor=fgc)
+                    continue
+                if not issubclass(type(obj), DataAccess):
+                    msg = f'Unknown object@{row,col}: {type(obj)}'
+                    raise NameError(msg)
 
-            # store a list of row,col's as the same object may be addressed from several cells
-            entry = daTable.par2objAndPos.get(dataAccess.name)
-            if entry is None:
-                daTable.par2objAndPos[dataAccess.name] = (dataAccess, [((row,col),vslice)])
-            else:
-                entry[1].append(((row,col),vslice))
+                #``````the object is DataAccess```````````````````````````````````
+                dataAccess = obj
+                vslice = dataAccess.vslice
+                #printv(f'DA object @{row,col}:{dataAccess.name}, vslice:{vslice}')
+                gt = dataAccess.get_guiType(cellAttribute.get('attr'))
+                if gt:
+                    if not 'widget' in cellAttribute:
+                        cellAttribute['widget'] = gt
 
-            try:
-                item = QW.QTableWidgetItem(dataAccess.name)
-            except Exception as e:
-                printw(f'Could not define Table[{row,col}]: {e}')
-                print('Traceback: '+repr(traceback.format_exc()))
-                continue
-                
-            # deduct the cell type from DAO
-            self.set_tableItem(row, col, item, cellAttribute, dataAccess)
+                # store a list of row,col's as the same object may be addressed from several cells
+                entry = daTable.par2objAndPos.get(dataAccess.name)
+                if entry is None:
+                    daTable.par2objAndPos[dataAccess.name] = (dataAccess, [((row,col),vslice)])
+                else:
+                    entry[1].append(((row,col),vslice))
+
+                try:
+                    item = QW.QTableWidgetItem(dataAccess.name)
+                except Exception as e:
+                    printw(f'Could not define Table[{row,col}]: {e}')
+                    print('Traceback: '+repr(traceback.format_exc()))
+                    continue
+
+                # deduct the cell type from DAO
+                self.set_tableItem(row, col, item, cellAttribute, dataAccess)
         #printv(croppedText(f'par2objAndPos: {daTable.par2objAndPos}'))
         self.tableWidget.resizeColumnsToContents()
         #self.tableWidget.setColumnWidth(0,60)
@@ -824,14 +848,14 @@ class Window(QW.QMainWindow):
     def set_tableItem(self,row,col,item,attributes,dataAccess=None,fgColor=None):
         """Set table item according to cell or DAO attributes""" 
         cellName = item.text()
-        #printv(f'set_tableItem {cellName}@{row,col}: attributes:{attributes}') 
+        #printv(f'set_tableItem {cellName}@{row,col}: attributes:{attributes}')
 
         # collect item attributes from columnAttributes, and update them with cell attributes
         cattr = self.columnAttributes
         fmt = cattr.get('format')
         try:
             fullAttributes = cattr[col+1].copy()
-        except Exception as e:
+        except:
             fullAttributes = {}
         fullAttributes.update(attributes)
         #if pargs.verbose: #printv(croppedText(f'fullAttr of {cellName}: {fullAttributes}'))
@@ -839,7 +863,7 @@ class Window(QW.QMainWindow):
         paintItDark = False
         iValue = '?'
         description = None
-        if dataAccess:                
+        if dataAccess:
             # overwrite DAO description with the cell description
             try:    dataAccess.attr['desc'] = fullAttributes['desc']
             except: pass
@@ -864,7 +888,7 @@ class Window(QW.QMainWindow):
                 except Exception as e:
                     printw(f'in writable initial: {e}')
             if initial is not None:
-                iValue = iterable(initial)# 
+                iValue = iterable(initial)
             txt = v2t(iValue, fmt=fmt)
             units = dataAccess.attr.get('units')
             if units is not None:
@@ -878,7 +902,6 @@ class Window(QW.QMainWindow):
                 item.setBackground(QtGui.QColor(*rgbColorCode(txt)))
             except Exception as e: 
                 printw(f'in re-item {cellName}@{row,col}:{e}')
-                pass
             if not dataAccess.is_editable():
                 #print(f'item {dataAccess.name} is not editable')
                 flags = item.flags() & ~QtCore.Qt.ItemIsEditable
@@ -937,7 +960,7 @@ class Window(QW.QMainWindow):
                     return
                 if value == 'spinbox':
                     #print(f'ivalue: {iValue}')
-                    #TODO fix for LITE:
+                    ##TODO fix for LITE:
                     try:
                         v = iValue[0]
                     except:
@@ -991,29 +1014,36 @@ class Window(QW.QMainWindow):
         if font:
             #print(f'setting font {font} for {cellName}')
             item.setFont(font)
-            
+
         #printv('setting item(%i,%i): '%(row,col)+str(item))
         if not isItemWidget:
             self.tableWidget.setItem(row, col, item)
             if description is not None:
                 item.setToolTip(description)
 
-    def closeEvent(self,*args):
+    def closeEvent(self, *_args):
         """Called when the window is closed"""
         printi('>closeEvent')
         EventExit.set()
-        if Win.embeddedProcess:
-            try: 
-                printi('killing the embedded process')
-                Win.embeddedProcess.kill()
+        print('Waiting for dataAccessMonitor thread to exit')
+        if C_.embeddedProcess is not None:
+            try:
+                print('killing the embedded process')
+                C_.embeddedProcess.kill()
             except: pass
-        sys.exit(1)
+        print('popupWindow:',C_.popupWindow)
+        if C_.popupWindow is not None:
+            print('closing the popup window')
+            C_.popupWindow.close()
+        #print('>sys.exit(1)')
+        #sys.exit(1)
+        print('<closeEvent')
 
-    def handleItemPressed(self, item):
+    def handleItemPressed(self, _item):
         #printv('pressed[%i,%i]'%(item.row(),item.column()))
         return
 
-    def handleItemDoubleClicked(self, item):
+    def handleItemDoubleClicked(self, _item):
         #print(f'DoubleClicked {item.row(),item.column()}')
         return
 
@@ -1021,7 +1051,7 @@ class Window(QW.QMainWindow):
         #print(f'Clicked {item.row(),item.column()}')
         self.handleCellClicked(item.row(),item.column())
 
-    def handleCellDoubleClicked(self, x,y):
+    def handleCellDoubleClicked(self, _x,_y):
         #print(f'Cell DoubleClicked {x,y}')
         return
 
@@ -1036,27 +1066,18 @@ class Window(QW.QMainWindow):
             tableItem.setText(str(a[0]))
         except Exception as e:
             printw('in tableItem.setText:'+str(e))
-            
-    def rightClick(self, dataAccess):
+
+    def rightClick(self, dataAccess):   #TODO: do not use QMessageBox
         """Handle right click on DataAccess object"""
         attributes = dataAccess.attr
-        #print(f'Window. RightClick on {dataAccess.name}, attr:{attributes}')
-        d = QW.QMessageBox(self)
-        #d.setIcon(QW.QMessageBox.Information)
-        d.setStandardButtons(QW.QMessageBox.Cancel)#QW.QMessageBox.Ok)# | )
+        #print(f'RightClick on {dataAccess.name}, attr:{attributes}')
         devPar = dataAccess.name
-        #print(f'selected items:{self.tableWidget.selectedItems()}')
-        d.setWindowTitle(f'Info on {devPar}')
-        #d.setText(f'Click Show Details to view attributres of \n{devPar}')
-        description = attributes.get('desc','')
-        from textwrap import fill
-        d.setText(devPar+'\n'+fill(description,40))
         l = list(attributes.keys())
         l.remove('value')
         l.append('value')
         l.remove('desc')
         l.insert(0,'desc')
-        txt = ''
+        txt = 'PV: '+devPar+'\n'
         for attr in l:
             v = attributes[attr]
             vv = datetime.fromtimestamp(v).strftime('%y-%m-%d_%H:%M:%S')\
@@ -1066,8 +1087,11 @@ class Window(QW.QMainWindow):
                     attr = f'value[{len(v)}]'
             except: pass
             txt += attr+':\t'+vv+'\n'
-        d.setDetailedText(txt)
+        #print(f'popup text:\n{txt}')
+        # popupWindow.setDetailedText(txt)
+        C_.popupWindow = PopupWindow(f'Info on {dataAccess.name}', txt)
         features = attributes.get('features','RWE')
+        #print(f'features of {dataAccess.name}: {features}')
         if 'R' in features:
             # readable parameter can be plotted
             btPlot = QW.QPushButton('Plot', self)
@@ -1078,52 +1102,45 @@ class Window(QW.QMainWindow):
             if dataAccess.vslice is not None:
                 devPar += f'[{vslice[0]}:{vslice[1]}]'
             if len(self.tableWidget.selectedItems()) == 0:
-                btPlot.clicked.connect(partial(pvplot, [devPar], plotType, d))
+                btPlot.clicked.connect(partial(pvplot, [devPar], plotType, C_.popupWindow))
             else:
                 btPlot.clicked.connect(self.plot_selectedAdopars)
-            d.layout().addWidget(btPlot,0,0)
+            C_.popupWindow.layout().addWidget(btPlot)
         if 'W' in features:
             btHistory = QW.QPushButton('History', self)
-            btHistory.clicked.connect(partial(self.parameterHistory, d, devPar))
-            d.layout().addWidget(btHistory,1,0)
-        d.show()
+            btHistory.clicked.connect(partial(self.parameterHistory, C_.popupWindow, devPar))
+            C_.popupWindow.layout().addWidget(btHistory)
 
     def heartBeat(self):
-        """Heartbeat task, connected to QT timer. It checks if 
-        devices are alive by requesting parName device parameter."""
+        """Heartbeat task, connected to QT timer. It checks if all devices are alive"""
         t = time.time()
         if t - self.heartBeatTime < 10.:
             return
         self.heartBeatTime = t
-        #TODO: execute info on all devices
-        printv('>heartBeat')
+        #print('>heartBeat')
         daTable = currentDaTable()
         namespace = get_namespace()
         #print(f'>heartbeat namespace: {namespace}')
+
+        # determine the parameter name to check for heartbeat based on the namespace
         if namespace == 'ADO':
             parName = 'version'
         elif namespace == 'LITE':
             parName = 'run'
         elif namespace in ['EPICS','PVA']:
-            #printw('heartbeat for EPICS not yet implemented')
-            return
+            parName = 'HEARTBEAT'# server should post IocStats PVs
         else:
             printe(f'Not supported namespace: {namespace}')
             return
 
+        # 
         for devName,daoDict in daTable.deviceMap.items():
+            # check if device is alive by requesting parName parameter
             dao = list(daoDict.values())
-            firstDevPar = dao[0].devPar
             #print(f'HB, devName, devPar: {devName,firstDevPar}')
             try:
                 access = dao[0].Access
-                # check if device is alive
-                #TODO: for liteServer we can check time sleepage
-                #ts0 = time.time()
-                r = access.get((devName,parName), timestamp=False)
-                #ts1 = time.time()
-                #msg = f'RoundTrip time = {round((ts1-ts0)*1000,2)} ms'
-                #Win.update_statusBar(msg)
+                _r = access.get((devName,parName), timestamp=False)
                 if devName in self.lostConnections:
                     printw(f'Heartbeat on {devName} is recovered')
                     self.lostConnections.remove(devName)
@@ -1135,15 +1152,16 @@ class Window(QW.QMainWindow):
                     self.connectionLost(devName, daTable)
         #printvv('<heartbeat')
 
-    def connectionLost(self, host, daTable=[]):
+    def connectionLost(self, host, daTable):
+        """Handle lost connection to a device, paint all its cells pink"""
         printw(f'Lost connection to {host}')
         for devPar,ObjAndPos in daTable.par2objAndPos.items():
-            dev,par = devPar.rsplit(':',1)
-            obj,rowCols = ObjAndPos
+            dev,_par = devPar.rsplit(':',1)
+            _obj,rowCols = ObjAndPos
             if dev == host:
                 #print(f'paint it pink: {rowCols}')
                 for rowColSlice in rowCols:
-                    rowCol,vslice = rowColSlice
+                    rowCol,_vslice = rowColSlice
                     item = self.tableWidget.item(*rowCol)
                     widget = self.tableWidget.cellWidget(*rowCol)
                     #print(f'item: {item}, widget:{widget}')
@@ -1154,6 +1172,7 @@ class Window(QW.QMainWindow):
                         item.setBackground(QtGui.QColor('pink'))
 
     def connectionRecovered(self, host, daTable):
+        """Handle recovered connection to a device, paint all its cells white"""
         printw(f'Connection to {host} is restored')
         for devPar,ObjAndPos in daTable.par2objAndPos.items():
             dev,_par = devPar.rsplit(':',1)
@@ -1167,16 +1186,16 @@ class Window(QW.QMainWindow):
                     if widget:
                         widget.setStyleSheet('background-color:white')
                     else:
-                        item.setBackground(QtGui.QColor('white'))                    
+                        item.setBackground(QtGui.QColor('white'))
 
     def embed(self, row, col, program):
-        """Embed external program into a cell."""
+        """Embed external window into a cell."""
         if pargs.dont_embed:
             return
         print(f'Executing: "{program}"')
         try:
-            self.embeddedProcess = subprocess.Popen(program.split()\
-            ,stdout=subprocess.PIPE)
+            C_.embeddedProcess = subprocess.Popen(
+                program.split(), stdout=subprocess.PIPE) # pylint: disable=consider-using-with
         except Exception as e:
             printe(f'Could not launch process "{program}": {e}')
             sys.exit(0)
@@ -1187,7 +1206,7 @@ class Window(QW.QMainWindow):
         self.embedTimer.start(1000)
 
     def embed_later(self):
-        """Try to embed the external program into the cell."""
+        """Try to embed the external window into the cell."""
         row,col,program = self.embedArgs
         self.embedCountdown -= 1
         #print(f'embed_later({self.embedArgs} {self.embedCountdown})')
@@ -1196,14 +1215,14 @@ class Window(QW.QMainWindow):
             self.embedTimer.stop()
         try:
             # using pid2winid.sh
-            #winid_bytes = subprocess.check_output(['pid2winid.sh', f'{self.embeddedProcess.pid}'])
+            #winid_bytes = subprocess.check_output(['pid2winid.sh', f'{C_.embeddedProcess.pid}'])
             # using xdotool, much faster:
             winid_bytes = subprocess.check_output(['xdotool','search','--pid',\
-            f'{self.embeddedProcess.pid}'])
+            f'{C_.embeddedProcess.pid}'])
             printi(f'WinId of the "{program}" identified: {winid_bytes}')
             winid_txt = winid_bytes.decode().replace('\n','')
             #winid = int(winid_txt,16)#pid2winid.sh
-            winid = int(winid_txt)            
+            winid = int(winid_txt)
         except:#Exception as e:
             printi((f'Will try {self.embedCountdown} more times to embed "'\
             f'{program}" to cell {row,col}'))#: {e}')
@@ -1235,8 +1254,13 @@ class Window(QW.QMainWindow):
     def parameterHistory(self, dialog, devPar):
         """Launch setHistory viewer"""
         printi(f'launch: setHistory {devPar}')
-        subprocess.Popen(['setHistory',devPar])
-        if dialog:  dialog.accept()
+        try:
+            subprocess.Popen(['setHistory',devPar])
+            if dialog:  dialog.accept()
+        except FileNotFoundError as e:
+            printw('setHistory app is not available')
+        except Exception as e:
+            printe(f'Could not launch setHistory for "{devPar}": {e}')
 
     def deliveryActionChanged(self,*_):
         mode = self.deliveryCombo.currentText()
@@ -1266,7 +1290,7 @@ class Window(QW.QMainWindow):
         snapshotDir = snapshotDir.replace('.','_')# filename with dot cannot be included
         printv(f'snapshotDir: {snapshotDir}')
         return snapshotDir
-        
+
     def save_snapshot(self):
         snapshotDir = self.get_snapshotDirectory()
         # module name cannot have dots in the name
@@ -1285,7 +1309,7 @@ class Window(QW.QMainWindow):
             rowNumber,colNumber = key
             if rowNumber > prevrowNumber:
                 # append empty rows, if any
-                for i in range(prevrowNumber, rowNumber):
+                for _i in range(prevrowNumber, rowNumber):
                     rows.append([])
                 prevrowNumber = rowNumber
                 prevcolNumber = 0
@@ -1293,7 +1317,7 @@ class Window(QW.QMainWindow):
             row = rows[-1]
             if colNumber > prevcolNumber:
                 # append empty columns, if any
-                for i in range(prevcolNumber, colNumber-1):
+                for _i in range(prevcolNumber, colNumber-1):
                     row.append(' ')
                 prevcolNumber = colNumber
             obj,attr = value
@@ -1306,20 +1330,16 @@ class Window(QW.QMainWindow):
                 value = obj.get()
                 if isinstance(value,dict):# LITE case
                     value = value['value']
-                if True:#try:
-                    if obj.vslice is None:
-                        attr['initial'] = value
-                    else:
-                        attr['initial'] = value[vslice[0]:vslice[1]]
-                    #print(f"save initial row: {attr['initial']}")
-                else:#except:
-                    pass
+                if obj.vslice is None:
+                    attr['initial'] = value
+                #else: #TODO
+                #    attr['initial'] = value[vslice[0]:vslice[1]]
             if not writable:
                 #print(f'deleting initial from {obj,attr}')
                 try:    del attr['initial']
                 except: pass
             txt = value[0] if isinstance(obj,str) else obj.name
-            v = {txt:attr}
+            _v = {txt:attr}
             #print(f'Appending row {len(row)}: {v}')
             row.append({txt:attr})
             #except Exception as e:
@@ -1341,10 +1361,10 @@ f'        self.title = "{fnamePart}"\n'
             with open(fname,'w', encoding="utf-8") as of:
                 of.write(content)
             msg = f'Snapshot saved to {fname}'
-            Win.update_statusBar(msg)
+            C_.Win.update_statusBar(msg)
             printi(f'Snapshot saved to {fname}')
         except Exception as e:
-            Win.update_statusBar('ERROR: saving {fname}: {e}')
+            C_.Win.update_statusBar(f'ERROR: saving {fname}: {e}')
 
     def confirm_snapshot(self, dirname, fname):
         """Confirm snapshot file name and directory"""
@@ -1368,7 +1388,7 @@ f'        self.title = "{fnamePart}"\n'
         snapshotDir = self.get_snapshotDirectory()
         #print(f'rsnap: {pargs.file}')
         #snapshotDir = ConfigDirectory+'Snapshots/'+pargs.file[:-3]#remove _pp
-        x,y,w,h = self.geometry().getRect()
+        x,y,w,_h = self.geometry().getRect()
         x += w
         rx = round(x/self.screenGeometry[2],3)
         ry = round(y/self.screenGeometry[3],3)
@@ -1399,7 +1419,7 @@ f'        self.title = "{fnamePart}"\n'
             val = attr['initial']
             #print(f'restore {devPar, val}')
             #r = Access.set(parName.rsplit(':',1) + [val])
-            r = dao.Access.set(list(devPar) + [val])
+            _r = dao.Access.set(list(devPar) + [val])
             widget = self.tableWidget.cellWidget(row,col)
             widget.setStyleSheet(StyleSheet_lightBackground)
         except Exception as e:
@@ -1407,108 +1427,108 @@ f'        self.title = "{fnamePart}"\n'
 #,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,
 #``````````````````Reactor on data change`````````````````````````````````````
 def MySlot(listOfParNames):
-  """Slot to process data ready from DataAccessMonitor.
-  If listOfParNames is None, update all parameters.
-  """
-  with Process_data_Lock:
-    printv(f'>MySlot received event: {listOfParNames}')
-    tableWidget = Window.tabWidget.currentWidget()
-    daTable = tableWidget.daTable
-    printv(f'daTable: {daTable.pypage.title}')
-    if listOfParNames is None:
-        daRowCols = daTable.par2objAndPos.values()
-    else:
-        daRowCols = [daTable.par2objAndPos[i] for i in  listOfParNames] 
-    errMsg = ''
-    if dataAccessMonitor.Perf:
-        ts = timer()
-    for datAccess,rowCols in daRowCols:
-      for rowColSlice in rowCols:
-        printv(f'dao {datAccess.name}, rowColSlice: {rowColSlice}')
-        rowCol,vslice = rowColSlice
-        # datAccess is DataAccess object, rowCol is (row,column)
-        try:
-            currentValue = datAccess.currentValue if vslice is None else\
-              datAccess.currentValue[vslice[0]:vslice[1]]
-        except:
-            #printw(f'currentValue not available for {datAccess.name}')
-            continue
-        #if pargs.verbose:#do not use #printv here, could be time consuming
-        #    print(croppedText(f'updating DA{rowColSlice}: {datAccess.name, currentValue}'))
-        try:
-            if 'R' not in datAccess.attr['features']:
-                #print(f'not readable {datAccess.name}')# cannot rely on this, many parameters are not properly marked
-                pass
-        except:
-            pass
-        if isinstance(datAccess,str):
-            printw('logic error')
-            continue
-        try:
-            #val = datAccess.currentValue['v']# 'liteServer
-            val = [currentValue]
-            #printv('val:%s'%str(val)[:100])
-            if val is None:
+    """Slot to process data ready from DataAccessMonitor.
+    If listOfParNames is None, update all parameters.
+    """
+    with Process_data_Lock:
+        printv(f'>MySlot received event: {listOfParNames}')
+        tableWidget = Window.tabWidget.currentWidget()
+        daTable = tableWidget.daTable
+        printv(f'daTable: {daTable.pypage.title}')
+        if listOfParNames is None:
+            daRowCols = daTable.par2objAndPos.values()
+        else:
+            daRowCols = [daTable.par2objAndPos[i] for i in  listOfParNames]
+        errMsg = ''
+        if dataAccessMonitor.Perf:
+            ts = timer()
+        for datAccess,rowCols in daRowCols:
+            for rowColSlice in rowCols:
+                printv(f'dao {datAccess.name}, rowColSlice: {rowColSlice}')
+                rowCol,vslice = rowColSlice
+                # datAccess is DataAccess object, rowCol is (row,column)
                 try:
-                    tableWidget.item(*rowCol).setText('none')
-                except:  pass
-                continue
-            if datAccess.guiType == 'spinbox':
-                #print('DAO '+datAccess.name+' is spinbox '+str(val[0]))
-                #try:    v = int(val[0])#DNW with QDoubleSpinBox
-                #except: v = float(val[0])
-                v = val[0]
-                if isinstance(v,(list,tuple)):
-                    #printw('mySlot: spinbox value is iterable (lite issue)?')
-                    v = v[0]
-                oldVal = tableWidget.cellWidget(*rowCol).value()
-                #print(f'spinbox {datAccess.name} change from {oldVal} to {v}')
-                if oldVal == v:
-                    #print('no need to change spinbox')
+                    currentValue = datAccess.currentValue if vslice is None else\
+                    datAccess.currentValue[vslice[0]:vslice[1]]
+                except:
+                    #printw(f'currentValue not available for {datAccess.name}')
                     continue
-                #try:       v = v[0]
-                #except:    pass
-                tableWidget.cellWidget(*rowCol).setValue(v)
-                continue
-            if datAccess.guiType =='bool':
-                #printv('DAO '+datAccess.name+' is bool')
-                state = tableWidget.item(*rowCol).checkState()
-                #printv('DAO '+datAccess.name+' is bool = '+str(val)+', state:'+str(state))
-                if val[0] != (state != 0):
-                    #print('flip')
-                    tableWidget.item(*rowCol).setCheckState(val[0])
-                continue
+                #if pargs.verbose:#do not use #printv here, could be time consuming
+                #    print(croppedText(f'updating DA{rowColSlice}: {datAccess.name, currentValue}'))
+                try:
+                    if 'R' not in datAccess.attr['features']:
+                        #print(f'not readable {datAccess.name}')# cannot rely on this, many parameters are not properly marked
+                        pass
+                except:
+                    pass
+                if isinstance(datAccess,str):
+                    printw('logic error')
+                    continue
+                try:
+                    #val = datAccess.currentValue['v']# 'liteServer
+                    val = [currentValue]
+                    #printv('val:%s'%str(val)[:100])
+                    if val is None:
+                        try:
+                            tableWidget.item(*rowCol).setText('none')
+                        except:  pass
+                        continue
+                    if datAccess.guiType == 'spinbox':
+                        #print('DAO '+datAccess.name+' is spinbox '+str(val[0]))
+                        #try:    v = int(val[0])#DNW with QDoubleSpinBox
+                        #except: v = float(val[0])
+                        v = val[0]
+                        if isinstance(v,(list,tuple)):
+                            #printw('mySlot: spinbox value is iterable (lite issue)?')
+                            v = v[0]
+                        oldVal = tableWidget.cellWidget(*rowCol).value()
+                        #print(f'spinbox {datAccess.name} change from {oldVal} to {v}')
+                        if oldVal == v:
+                            #print('no need to change spinbox')
+                            continue
+                        #try:       v = v[0]
+                        #except:    pass
+                        tableWidget.cellWidget(*rowCol).setValue(v)
+                        continue
+                    if datAccess.guiType =='bool':
+                        #printv('DAO '+datAccess.name+' is bool')
+                        state = tableWidget.item(*rowCol).checkState()
+                        #printv('DAO '+datAccess.name+' is bool = '+str(val)+', state:'+str(state))
+                        if val[0] != (state != 0):
+                            #print('flip')
+                            tableWidget.item(*rowCol).setCheckState(val[0])
+                        continue
 
-            # get text presentation of the item 
-            if len(val) > 1:
-                #printv('DAO '+datAccess.name+' is list')
-                txt = v2t(val)
-            else:
-                val = val[0]
-                #printv('DAO '+datAccess.name+' is '+str(type(val)))
-                obj,cellAttr = daTable.pos2obj[rowCol]
-                fmt = cellAttr.get('format')
-                txt = v2t(val, fmt=fmt)
-                units = datAccess.attr.get('units')
-                if units:
-                    txt += ' '+units
+                    # get text presentation of the item
+                    if len(val) > 1:
+                        #printv('DAO '+datAccess.name+' is list')
+                        txt = v2t(val)
+                    else:
+                        val = val[0]
+                        #printv('DAO '+datAccess.name+' is '+str(type(val)))
+                        _obj,cellAttr = daTable.pos2obj[rowCol]
+                        fmt = cellAttr.get('format')
+                        txt = v2t(val, fmt=fmt)
+                        units = datAccess.attr.get('units')
+                        if units:
+                            txt += ' '+units
 
-            widget =  tableWidget.cellWidget(*rowCol)
-            if not widget:
-                widget = tableWidget.item(*rowCol)
-            widget.setText(txt)
-            if isinstance(val, str):
-                try: widget.setBackground(QtGui.QColor(*rgbColorCode(txt)))#TODO:restore old color
-                except: pass
-        except Exception as e:
-            errMsg = 'MySlot ' + str(e)
-            printw(errMsg)
-            print('Traceback: '+repr(traceback.format_exc()))
-            break
-    if dataAccessMonitor.Perf: print('GUI update time: %.4f'%(timer()-ts))    
-    #printv(f'<MySlot processed data')
-    if errMsg:
-        Win.update_statusBar('WRN: '+errMsg) #Issue, it could be long delay here
+                    widget =  tableWidget.cellWidget(*rowCol)
+                    if not widget:
+                        widget = tableWidget.item(*rowCol)
+                    widget.setText(txt)
+                    if isinstance(val, str):
+                        try: widget.setBackground(QtGui.QColor(*rgbColorCode(txt)))##TODO:restore old color
+                        except: pass
+                except Exception as e:
+                    errMsg = 'MySlot ' + str(e)
+                    printw(errMsg)
+                    print('Traceback: '+repr(traceback.format_exc()))
+                    break
+        if dataAccessMonitor.Perf: print('GUI update time: %.4f'%(timer()-ts))
+        #printv(f'<MySlot processed data')
+        if errMsg:
+            C_.Win.update_statusBar('WRN: '+errMsg) #Issue, it could be long delay here
 #,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,
 #````````````````````````````Data provider````````````````````````````````````
 class DataAccessMonitor(QtCore.QObject):
@@ -1535,7 +1555,7 @@ class DataAccessMonitor(QtCore.QObject):
     """
     Perf = False
     SignalSourceDataReady = QtCore.Signal(object)
-    hostDAOs = {}#TODO: why not to use Window.daTable.deviceMap directly
+    hostDAOs = {}##TODO: why not to use Window.daTable.deviceMap directly
     currentDeliveryMode = 'Stopped'
     def __init__(self):
         # for signal/slot paradigm we need to call the parent init
@@ -1559,7 +1579,7 @@ class DataAccessMonitor(QtCore.QObject):
             self._stop()
 
         if len(self.hostDAOs) == 0:
-            for i,tableWidget in enumerate(Window.tableWidgets):
+            for _i,tableWidget in enumerate(Window.tableWidgets):
                 #print(f'Adding ado PVs for tab{i}')
                 daTable = tableWidget.daTable
                 #print(f'setup_dataDelivery: {daTable.deviceMap}')
@@ -1590,7 +1610,7 @@ class DataAccessMonitor(QtCore.QObject):
                 #print(f'_setup_asyncDelivery {dao}')
                 devPar = dao.devPar
                 try:
-                    r = dao.Access.subscribe(self._callback, devPar)
+                    _r = dao.Access.subscribe(self._callback, devPar)
                     printv(f'subscribed to {devPar}')
                 except Exception as e:
                     printw(f'Could not subscribe for {devPar}: {e}')
@@ -1610,7 +1630,7 @@ class DataAccessMonitor(QtCore.QObject):
                     dao.Access.unsubscribe()#dao.devPar)
                 except Exception as e:
                     printw(f'In unsubscribing {dao.devPar}: {e}')
-        
+
     def _callback(self, *args, **kwargs):
         """Note. ADO provides data dictionary as args[0].
         But EPICS - all in kwargs."""
@@ -1624,7 +1644,7 @@ class DataAccessMonitor(QtCore.QObject):
             #print(f'>DataAccessMonitor pars:{pars}')
             if pars is not None:
                 self.SignalSourceDataReady.emit(pars)
-        
+
     def _setup_pollingDelivery(self):
         # start the receiving thread
         #print('Call stop_asyncDelivery from setup_pollingDelivery')
@@ -1660,9 +1680,9 @@ class DataAccessMonitor(QtCore.QObject):
                 except Exception as e:
                     msg = f'ERR.PP: failed to get parameters from device {host}: {e}'
                     printw(msg)
-                    if Win:
-                        Win.update_statusBar(msg)
-                        Win.connectionLost(host)
+                    if C_.Win:
+                        C_.Win.update_statusBar(msg)
+                        C_.Win.connectionLost(host)
                     dataReceived = False
                     break
                 if not isinstance(r,dict):
@@ -1699,8 +1719,8 @@ class DataAccessMonitor(QtCore.QObject):
                     dataAccess.currentValue = valDict
                     dataAccess.attr['value'] = valDict
                     datAccess.append(hostDevPar)
-                except KeyError as e:
-                    #printv(f'The hostDevPar {e} is not for current tableWidget')
+                except KeyError as _e:
+                    #printv(f'The hostDevPar {_e} is not for current tableWidget')
                     pass
 
             if isinstance(hostDevParTuple,tuple):
@@ -1742,7 +1762,7 @@ class DataAccess():
         """Set value of the DAO"""
         printv(f'>set {self.name} to {type(val)} {val}')
         if pargs.readonly:
-            printw(f'Cannot set {self.name}: readonly mode') 
+            printw(f'Cannot set {self.name}: readonly mode')
             return False
         try:
             ok = DataAccess.Access.set(self.name.rsplit(':',1) + [val])
@@ -1750,7 +1770,7 @@ class DataAccess():
         except Exception as e:
             msg = f'in DataAccess:{e}'
             printw(msg)
-            Win.update_statusBar('WRN: '+msg)
+            C_.Win.update_statusBar('WRN: '+msg)
             ok = False
         return ok
 
@@ -1791,7 +1811,7 @@ class DataAccess():
         #printv(croppedText(f"is_ed {self.name}\n{self.attr}"))
         try:
             page_is_editable = DaTable.CurrentPage.page['editable']
-        except Exception as e:
+        except Exception as _e:
             page_is_editable = True
         if not page_is_editable:
             return False
@@ -1851,7 +1871,7 @@ class DataAccess_lite(DataAccess):
             DataAccess.Access = liteaccess.Access
             DataAccess.Access.set_dbg(max(pargs.verbose-1,0))
             if DataAccess.Access.__version__ < '3.0.0':
-                print(f'liteAccess version should be > 3.0.0, not {lAccess.__version__}')
+                print(f'liteAccess version should be > 3.0.0, not {DataAccess.Access.__version__}')
                 sys.exit(1)
             DataAccess.Namespace = 'LITE'
         try:
@@ -2013,8 +2033,8 @@ class DaTable():
                 'PVA':DataAccess_pva, 'ADO':DataAccess_ado}[ns]
             except Exception as e:
                 printe(f'Exception in setting namespace. {e}')
-                sys.exit(1)                
-            
+                sys.exit(1)
+
             # Check if the string refers to a data object
             # The data object string should contain ':' in the middle
             import string            
@@ -2043,7 +2063,7 @@ class DaTable():
                     #check if whole device is in question
                     printi(f'check for dead device: {dev,par}')
                     try: #if we cannot access the device version then it is assumed dead
-                        r = pvInfo(dev, 'version')
+                        _r = pvInfo(dev, 'version')
                     except:
                         dead_devices.add(dev)
                     return {'obj':'?', 'attr':{}}
@@ -2091,7 +2111,7 @@ class DaTable():
 
             # cell is  dict
             key,attr = next(iter(cell.items()))
-            #printv(f'key,attr:{key,attr}')            
+            #printv(f'key,attr:{key,attr}')
             rdict = evaluate_string(key)
             # combine (and replace if same) with the cell's attributes
             rdict['attr'].update(attr)
@@ -2105,9 +2125,9 @@ class DaTable():
 
             rowAttr = {}
             col = -1
-            for cell in rlist: 
+            for cell in rlist:
                 col += 1
-                #if pargs.verbose: 
+                #if pargs.verbose:
                 #printv( croppedText(f'processing cell:{cell}'))
                 cdict = evaluate_cell(cell)
                 #if pargs.verbose: print(croppedText(f'registered obj{row,col}: {cdict}'))
@@ -2210,7 +2230,7 @@ f'        self.title = "{cnsName}"\n'
 #`````````````````````````````````````````````````````````````````````````````
 def run():
     """Main function to run the application"""
-    global Win
+    #global Win
     sys.path.append(pargs.configDir)
 
     # the --zoom should be handled prior to QtWidgets.QApplication
@@ -2243,7 +2263,7 @@ def run():
                 pargs.files[0] = pargs.files[0][l:]
 
     # Instantiate the GUI
-    Win = Window()
+    C_.Win = Window()
 
     if pargs.restore:
         #dataAccessMonitor.setup_dataDelivery('Stopped')
@@ -2259,7 +2279,7 @@ def run():
     try:
         qApp.instance().exec_()
         #sys.exit(qApp.exec_())
-    except Exception as e:#KeyboardInterrupt:
+    except Exception as _e:#KeyboardInterrupt:
         # # This exception never happens
         printi('keyboard interrupt: exiting')
     dataAccessMonitor.setup_dataDelivery('Stopped')
