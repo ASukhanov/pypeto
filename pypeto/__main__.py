@@ -2,6 +2,7 @@
 """Spreadsheet view of process variables from EPICS or liteServer infrastructure"""
 __version__= 'v1.1.0 2025-08-08'# Default namespace is LITE. Added support for ADO.
 import argparse
+import sys
 from . import pypet
 
 pypet.AppName = 'pypeto'
@@ -14,8 +15,7 @@ def main():
       epilog=f'{pypet.AppName}: {pypet.__version__}')
     parser.add_argument('-a','--access', default=pypet.DefaultNamespace, help=\
       'Infrastructure', choices=['EPICS', 'PVA', 'LITE', 'ADO'])
-    parser.add_argument('-c','--configDir', help=\
-      f'Config directory',
+    parser.add_argument('-c','--configDir', help='Config directory',
       default = '/operations/app_store/pypet/pages/')
     parser.add_argument('-e','--dont_embed', action='store_true', help=\
       'Do not embed other applications') 
@@ -36,13 +36,13 @@ def main():
     parser.add_argument('-v', '--verbose', action='count', default=0, help=\
       'Show more log messages (-vv: show even more).')
     parser.add_argument('device', nargs='?', help=\
-      ('device (e.g. simple.test), if specified, then a '\
+      ('device (e.g. simple.test), if specified, then a '
       'temporary configuration will be build'))
     parser.add_argument('-z', '--zoomin', help=\
       'Zoom the application window by a factor, factor must be >= 1')
     pargs = parser.parse_args()
     if pargs.files is not None and pargs.device is not None:
-        printe('--files option is not allowed when a device argument is supplied.')
+        print('ERROR: --files option is not allowed when a device argument is supplied.')
         sys.exit(0)
     pypet.pargs = pargs
 
