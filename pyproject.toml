@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "pypeto"
-version = "1.4.0"
+version = "1.4.1"
 authors = [
   { name="Andrey Sukhanov", email="cyxandr@gmail.com" },
 ]
@@ -17,10 +17,10 @@ classifiers = [
     "Operating System :: OS Independent",
 ]
 dependencies = [
-    "qtpy",
     "p4p",
     "liteaccess",
     "pyqt5>=5.15.11",
+    #"qtpy",# qtpy is uselesss when pyqt5 required
     "pyqtgraph>=0.13.3",
 ]
 [project.urls]

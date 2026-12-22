@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Table view of process variables from EPICS and liteServer infrastructures"""
-__version__= 'v1.4.0 2026-12-21'# major refactoring
+__version__= 'v1.4.1 2026-12-22'# multistate 3D LED widget implemented
 # pylint: disable=invalid-name
 # pylint: disable=line-too-long
 # pylint: disable=too-many-instance-attributes
@@ -23,11 +23,11 @@ from datetime import datetime
 import traceback
 from functools import partial
 from os import system as os_system, environ as os_environ
-
 from dataclasses import dataclass
+import string
 
-from qtpy import QtWidgets as QW, QtGui, QtCore
-from qtpy.QtWidgets import QApplication, QFileDialog
+from PyQt5 import QtWidgets as QW, QtGui, QtCore
+from PyQt5.QtWidgets import QApplication, QFileDialog
 from pyqtgraph import SpinBox, numpy as np
 
 from . import detachable_tabs
@@ -377,10 +377,10 @@ class QLineEditDAO(QW.QLineEdit):
         #if _r: return value back
 
     def contextMenuEvent(self,event):
+        """Handle right-click context menu event for the widget."""
         if self.hasSelectedText():
             QW.QLineEdit.contextMenuEvent(self,event)
         else:
-            #print(f'RightClick at lineEdit {self.dao.name}')
             C_.Win.rightClick(self.dao)
 
 class QPushButtonDAO(QW.QPushButton):
@@ -393,12 +393,6 @@ class QPushButtonDAO(QW.QPushButton):
             #text = self.dao.parName
             text = self.dao.devPar[1]
         self.setText(text)
-        #sizeHint = self.sizeHint()
-        #print(f'button {self.dao.parName} sizeHint: {sizeHint}')
-        #h = sizeHint.width()
-        #sizeHint.setWidth(int(h*0.8))
-        #print(f'button {self.dao.parName} sizeHint: {sizeHint}')
-        #self.resize(sizeHint)
 
         self.setStyleSheet("QPushButton{"
             #"background-color: lightBlue;"
@@ -418,6 +412,7 @@ class QPushButtonDAO(QW.QPushButton):
         self.dao.set(self.text())
 
     def contextMenuEvent(self,event):
+        """Handle right-click context menu event for the widget."""
         try:
             hasSelectedText = self.hasSelectedText()
         except:
@@ -425,7 +420,6 @@ class QPushButtonDAO(QW.QPushButton):
         if hasSelectedText:
             QW.QLineEdit.contextMenuEvent(self,event)
         else:
-            #printv(f'RightClick at lineEdit {self.dao.name}')
             C_.Win.rightClick(self.dao)
 
 class QPushButtonCmd(QW.QPushButton):
@@ -541,6 +535,59 @@ class QSliderDAO(QW.QSlider):
         printv(f'setv {v, widgetValue}')
         self.lastValue = widgetValue# to disable calling handle_value_changed
         super().setValue(widgetValue)
+
+    def contextMenuEvent(self, _event):
+        """Handle right-click context menu event for the widget."""
+        C_.Win.rightClick(self.dao)
+
+class LED(QW.QWidget):
+    """LED widget for indicating multiple states"""
+    defaultColors = {
+        None: 'gray',       # Disconnected
+        0:    '#303030',    # OFF
+        1:    'lime',       # ON
+        2:    'yellow',     # Warning
+        3:    'red',        # Fault
+        4:    'cyan',       # Standby
+    }
+    def __init__(self, dao, parent=None, colors=None, size=24):
+        super().__init__(parent)
+        self.dao = dao
+        self.colors = self.defaultColors.copy() if colors is None else colors
+        self._value = None
+        self.setFixedSize(size, size)
+
+    @QtCore.pyqtSlot(object)
+    def setValue(self, value):
+        if self._value != value:
+            self._value = value
+            self.update()
+
+    def value(self):
+        return self._value
+
+    def paintEvent(self, event):
+        painter = QtGui.QPainter(self)
+        painter.setRenderHint(QtGui.QPainter.Antialiasing)
+
+        d = min(self.width(), self.height())
+        rect = QtCore.QRectF(1, 1, d - 2, d - 2)
+
+        color = QtGui.QColor(self.colors.get(self._value, 'magenta'))
+
+        gradient = QtGui.QRadialGradient(d * 0.35, d * 0.30, d * 0.7)
+        gradient.setColorAt(0.0, color.lighter(180))
+        gradient.setColorAt(0.4, color)
+        gradient.setColorAt(1.0, color.darker(200))
+
+        painter.setPen(QtGui.QPen(QtGui.QColor('#505050'), 1.5))
+        painter.setBrush(gradient)
+        painter.drawEllipse(rect)
+
+    def contextMenuEvent(self, _event):
+        """Handle right-click context menu event for the widget."""
+        C_.Win.rightClick(self.dao)
+
 #,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,
 #''''''''''''''''''Main Window````````````````````````````````````````````````
 def currentDaTable():
@@ -932,7 +979,7 @@ class Window(QW.QMainWindow):
               'attr', 'initial', 'features', 'opLimits', 'height', 'format'):
               # these are processed in the _process_daTable()
                 continue
-            elif attribute == 'color':
+            if attribute == 'color':
                 item.setBackground(configColor(value))
             elif attribute[:4] == 'just':# justify
                 d = {'l':QtCore.Qt.AlignLeft, 'c':QtCore.Qt.AlignCenter\
@@ -952,6 +999,7 @@ class Window(QW.QMainWindow):
                 if font:
                     pbutton.setFont(font)
                 self.tableWidget.setCellWidget(row, col, pbutton)
+                #DNW#description = 'Launch: '+value
                 continue
             elif attribute == 'widget':
                 isItemWidget = True
@@ -992,6 +1040,9 @@ class Window(QW.QMainWindow):
                     opLimits = fullAttributes.get('opLimits')
                     widget = QSliderDAO('vertical',dataAccess, opLimits)
                     widget.setValue(iValue[0])
+                elif value == 'led':
+                    widget = LED(dataAccess)
+                    widget.setValue(iValue[0])
                 else:
                     printw('Not supported widget(%i,%i):'%(row,col)+value)
                     return
@@ -1018,8 +1069,8 @@ class Window(QW.QMainWindow):
         #printv('setting item(%i,%i): '%(row,col)+str(item))
         if not isItemWidget:
             self.tableWidget.setItem(row, col, item)
-            if description is not None:
-                item.setToolTip(description)
+        if description is not None:
+            item.setToolTip(description)
 
     def closeEvent(self, *_args):
         """Called when the window is closed"""
@@ -1554,7 +1605,8 @@ class DataAccessMonitor(QtCore.QObject):
     Inheritance from QtCore.QObject is needed for qt signal/slot paradigm.
     """
     Perf = False
-    SignalSourceDataReady = QtCore.Signal(object)
+    #SignalSourceDataReady = QtCore.Signal(object)# for qtpy
+    SignalSourceDataReady = QtCore.pyqtSignal(object)# for PyQt5/6
     hostDAOs = {}##TODO: why not to use Window.daTable.deviceMap directly
     currentDeliveryMode = 'Stopped'
     def __init__(self):
@@ -2036,8 +2088,7 @@ class DaTable():
                 sys.exit(1)
 
             # Check if the string refers to a data object
-            # The data object string should contain ':' in the middle
-            import string            
+            # The data object string should contain ':' in the middle       
             lettersAndDigits = string.ascii_letters+string.digits
             specialChars = '_-.:[];!@#$%&?{}'
             isdao = all(e in lettersAndDigits+specialChars for e in key)
