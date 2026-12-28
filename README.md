@@ -6,21 +6,20 @@
   - Configuration files are Python scripts that define the behavior and layout of control screens.
 
 Features:
- - control of EPICS PVs and LiteServer PVs,
- - tabs: several control pages can be managed from one window,
- - automatic page generation for LiteServer devices,
- - AI-assisted page generation for EPICS PVAccess,
- - single configuration file can be used for many similar devices,
- - configuration files are python scripts,
- - snapshots: control page can be saved and selectively restored from the saved snapshots,
- - embedding os displays from other programs to a range of cells,
- - plotting of selected cells using pvplot,
- - merged cells, adjustable size of rows and columns, fonts and colors,
- - horizontal and vertical slider widgets,
- - content-driven cell coloring,
- - slicing of vector parameters.
+  - Control of EPICS PVs and LiteServer PVs.
+  - Tabbed interface: manage multiple control pages from a single window.
+  - Advanced widgets, including arrays of multi-stage LEDs and sliders.
+  - AI-assisted page generation for EPICS PVAccess.
+  - Configuration files are Python scripts.
+  - A single configuration file can be used for multiple similar devices.
+  - Snapshots: control page settings can be saved and selectively restored from saved snapshots.
+  - Plotting of selected cells using pvplot.
+  - Merged cells; adjustable row and column sizes, fonts, and colors.
+  - Content-driven cell coloring.
+  - Slicing of vector parameters.
+  - Embedding displays from other programs into a range of cells.
 
-![simScope](./docs/pypeto_simScopePVA.png)
+![simScope](./docs/peakSimPlot.jpg)
 
 ## Examples:
 ### Control of a simulated oscilloscope from EPICS PVAccess infrastructure:<br>
@@ -38,11 +37,8 @@ for more detalis see ![tests](./test/README.md):<br>
 # Start the liteServer of a peak simulator
 python -m liteserver.device.litePeakSimulator -i localhost -p9701
 # Start control page ./test/simScope_pp.py
-python -m pypeto -c test -f peakSimPlot -e
+python -m pypeto -c test -f peakSimLocal
 ```
-
-### Two control pages in tabs:<br>
-`python -m pypeto -c test -f peakSimLocal peakSimGlobal`
 
 ### Control of a simulated oscilloscope from EPICS Channel Access infrastructure 
 [link](https://epics.anl.gov/modules/soft/asyn/R4-38/asynDriver.html#testAsynPortDriverApp):<br>
